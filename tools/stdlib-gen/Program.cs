@@ -21,7 +21,8 @@ if (args.Length != 2)
 var outputPath = args[0];
 var source = args[1];
 
-var stdlibAssembly = typeof(StdlibRegistry).Assembly;
+var allFunctions = StdlibRegistry.GetAll();
+var stdlibAssembly = allFunctions[0].GetType().Assembly;
 var xmlPath = Path.ChangeExtension(stdlibAssembly.Location, ".xml");
 if (!File.Exists(xmlPath))
 {
@@ -35,7 +36,7 @@ var members = XDocument.Load(xmlPath).Descendants("member")
 var functions = new JsonArray();
 var problems = new List<string>();
 
-foreach (var f in StdlibRegistry.GetAll())
+foreach (var f in allFunctions)
 {
     // The member of a function is its class's: "T:" and the full name, with
     // the '+' of a nested type written as '.'

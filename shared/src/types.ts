@@ -112,6 +112,7 @@ export const CompletionItemKind = {
     Property: 10,
     Enum: 13,
     Keyword: 14,
+    Constant: 21,
     TypeParameter: 25
 } as const;
 export type CompletionItemKind = typeof CompletionItemKind[keyof typeof CompletionItemKind];

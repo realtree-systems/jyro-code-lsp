@@ -35,7 +35,7 @@ export interface Finding extends Span {
     unnecessary?: boolean;
 }
 
-export type DeclarationKind = 'variable' | 'parameter' | 'iterator' | 'lambda-param' | 'match-binding';
+export type DeclarationKind = 'variable' | 'constant' | 'parameter' | 'iterator' | 'lambda-param' | 'match-binding';
 
 export interface Declaration {
     name: string;
@@ -98,6 +98,13 @@ class Scope {
     isStringTyped(name: string): boolean {
         if (this.variables.has(name)) return this.stringTyped.has(name);
         return this.parent?.isStringTyped(name) ?? false;
+    }
+
+    /** Whether the declaration a name resolves to is a constant (`const`) */
+    isConstant(name: string): boolean {
+        const d = this.variables.get(name);
+        if (d !== undefined) return d.kind === 'constant';
+        return this.parent?.isConstant(name) ?? false;
     }
 }
 
@@ -245,6 +252,7 @@ class Validator {
                 if (e.operand.kind === 'identifier' && this.isStringOperand(e.operand)) this.error(3301, e);
                 if (targetRoot(e.operand) === 'Input') this.error(3508, e);
                 else if (!isAssignmentTarget(e.operand) || e.operand.parens > 0) this.error(3204, e);
+                else if (e.operand.kind === 'identifier' && this.scope.isConstant(e.operand.name)) this.error(3205, e, e.operand.name);
                 break;
             case 'match':
                 this.expr(e.subject);
@@ -334,6 +342,17 @@ class Validator {
                 } else {
                     const isString = s.type === 'string' || (s.init?.kind === 'literal' && s.init.type === 'string');
                     this.scope.declare({ name: s.name.name, kind: 'variable', type: s.type, span: s.name, visibleFrom: s.end }, isString);
+                }
+                break;
+            }
+            case 'const': {
+                this.expr(s.init);
+                this.checkBoundNames([s.name.name], s);
+                if (this.scope.variables.has(s.name.name)) {
+                    this.error(3101, s, s.name.name);
+                } else {
+                    const isString = s.type === 'string' || (s.init.kind === 'literal' && s.init.type === 'string');
+                    this.scope.declare({ name: s.name.name, kind: 'constant', type: s.type, span: s.name, visibleFrom: s.end }, isString);
                 }
                 break;
             }
@@ -461,6 +480,7 @@ class Validator {
 
         if (targetRoot(target) === 'Input') this.error(3508, s);
         else if (!isAssignmentTarget(target) || grouped) this.error(3200, s);
+        else if (target.kind === 'identifier' && this.scope.isConstant(target.name)) this.error(3205, s, target.name);
     }
 
     private funcDef(s: Extract<Stmt, { kind: 'func' }>): void {
@@ -583,23 +603,28 @@ class Validator {
             }
         }
 
-        forEachCall(statements, call => this.checkCall(call, functions.get(call.callee.name)));
+        forEachCall(statements, call => this.checkCall(call, resolveCallable(call.callee.name, functions)));
     }
 
-    private checkCall(call: Extract<Expr, { kind: 'call' }>, f: CallableSignature | undefined): void {
-        const name = call.callee.name;
+    private checkCall(call: Extract<Expr, { kind: 'call' }>, resolved: CallableResolution<CallableSignature>): void {
         const at = call.callee;
-        if (!f) {
+        if (resolved.kind === 'ambiguous') {
+            this.error(4107, at, call.callee.name, resolved.candidates.join(', '));
+            return;
+        }
+        if (resolved.kind === 'missing') {
             if (this.options.warnOnHostFunctions) {
                 this.findings.push({
                     severity: 'information',
-                    message: `Referenced function "${name}" will need to be made available at runtime`,
+                    message: `Referenced function "${call.callee.name}" will need to be made available at runtime`,
                     start: at.start,
                     end: at.end
                 });
             }
             return;
         }
+        const f = resolved.value;
+        const name = f.name;
         const min = f.parameters.filter(p => !p.optional).length;
         const max = f.parameters.length;
         if (!call.named) {
@@ -706,10 +731,44 @@ export function forEachBlock(s: Stmt, f: (b: Block) => void): void {
     }
 }
 
+export type CallableResolution<T> =
+    | { kind: 'resolved'; value: T }
+    | { kind: 'ambiguous'; candidates: string[] }
+    | { kind: 'missing' };
+
+/** Split `namespace::name` into its namespace prefix (if any) and short name */
+export function splitQualifiedName(name: string): { ns?: string; shortName: string } {
+    const sep = name.indexOf('::');
+    return sep < 0 ? { shortName: name } : { ns: name.substring(0, sep), shortName: name.substring(sep + 2) };
+}
+
+/**
+ * Resolve a call target by Jyro's link-time rules: exact match first (the only
+ * match for a qualified name), otherwise a unique namespaced function with the
+ * same short name, or ambiguous when two or more namespaces share it.
+ */
+export function resolveCallable<T extends { name: string }>(
+    name: string,
+    table: ReadonlyMap<string, T>
+): CallableResolution<T> {
+    const exact = table.get(name);
+    if (exact !== undefined) return { kind: 'resolved', value: exact };
+    if (name.includes('::')) return { kind: 'missing' };
+    const matches: T[] = [];
+    for (const entry of table.values()) {
+        const { ns, shortName } = splitQualifiedName(entry.name);
+        if (ns !== undefined && shortName === name) matches.push(entry);
+    }
+    if (matches.length === 1) return { kind: 'resolved', value: matches[0] };
+    if (matches.length > 1) return { kind: 'ambiguous', candidates: matches.map(m => m.name).sort() };
+    return { kind: 'missing' };
+}
+
 /** Each expression a statement holds directly */
 export function forEachExpr(s: Stmt, f: (e: Expr) => void): void {
     switch (s.kind) {
         case 'var': if (s.init) f(s.init); break;
+        case 'const': f(s.init); break;
         case 'assign': f(s.target); f(s.value); break;
         case 'if': f(s.condition); s.elseIfs.forEach(e => f(e.condition)); break;
         case 'while': f(s.condition); break;

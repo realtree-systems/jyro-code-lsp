@@ -90,6 +90,7 @@ interface StmtBase extends Span {
 
 export type Stmt = StmtBase & (
     | { kind: 'var'; name: Name; type?: TypeName; init?: Expr }
+    | { kind: 'const'; name: Name; type?: TypeName; init: Expr }
     | { kind: 'assign'; target: Expr; op: AssignOp; value: Expr; type?: TypeName }
     | { kind: 'if'; condition: Expr; then: Block; elseIfs: Array<{ condition: Expr; body: Block }>; else?: Block }
     | { kind: 'while'; condition: Expr; body: Block }
@@ -136,7 +137,7 @@ class ParseFailure {
 const ASSIGN_OPS: ReadonlySet<string> = new Set(['=', '+=', '-=', '*=', '/=', '%=', '&=']);
 const BLOCK_BOUNDARIES: ReadonlySet<string> = new Set(['end', 'elseif', 'else', 'case', 'default']);
 const STATEMENT_KEYWORDS: ReadonlySet<string> = new Set([
-    'var', 'if', 'while', 'for', 'foreach', 'switch', 'match', 'return', 'exit',
+    'var', 'const', 'if', 'while', 'for', 'foreach', 'switch', 'match', 'return', 'exit',
     'fail', 'break', 'continue', 'delete', 'func', 'union'
 ]);
 const EXPRESSION_KEYWORDS: ReadonlySet<string> = new Set(['true', 'false', 'null', 'not', 'match']);
@@ -197,6 +198,24 @@ class Parser {
 
     private isIdentifier(t: Token = this.token): boolean {
         return t.kind === 'word' && !RESERVED_KEYWORDS.has(t.text);
+    }
+
+    /** Whether a qualified function name `namespace::name` starts here (no white space around `::`) */
+    private isQualifiedNameAhead(): boolean {
+        const ns = this.token;
+        const sep = this.peek(1);
+        const fn = this.peek(2);
+        return ns.kind === 'word'
+            && /^[A-Za-z0-9]+$/.test(ns.text)
+            && sep.kind === 'op' && sep.text === '::' && sep.start === ns.end
+            && this.isIdentifier(fn) && fn.start === sep.end;
+    }
+
+    private qualifiedName(): Name {
+        const ns = this.advance();
+        this.advance(); // "::"
+        const fn = this.advance();
+        return { name: `${ns.text}::${fn.text}`, start: ns.start, end: fn.end };
     }
 
     private fail(t: Token = this.token): never {
@@ -269,7 +288,7 @@ class Parser {
      */
     private blockStatements(): Stmt[] {
         const statements: Stmt[] = [];
-        while (this.startsStatement(this.token)) {
+        while (this.startsStatement(this.token) || this.isQualifiedNameAhead()) {
             const begin = this.pos;
             try {
                 statements.push(this.statement());
@@ -278,7 +297,7 @@ class Parser {
                 this.record(e);
                 if (this.pos === begin) this.advance();
                 while (this.token.kind !== 'eof' && !(this.token.newline
-                    && (this.startsStatement(this.token) || BLOCK_BOUNDARIES.has(this.token.text)))) {
+                    && (this.startsStatement(this.token) || this.isQualifiedNameAhead() || BLOCK_BOUNDARIES.has(this.token.text)))) {
                     this.advance();
                 }
             }
@@ -293,11 +312,12 @@ class Parser {
 
     private statement(): Stmt {
         const t = this.token;
-        if (t.kind === 'word') {
+        if (t.kind === 'word' && !this.isQualifiedNameAhead()) {
             switch (t.text) {
                 case 'func': return this.funcDef();
                 case 'union': return this.unionDef();
                 case 'var': return this.varDecl();
+                case 'const': return this.constDecl();
                 case 'if': return this.ifStmt();
                 case 'while': return this.whileStmt();
                 case 'for': return this.forStmt();
@@ -323,7 +343,7 @@ class Parser {
 
     private funcDef(): Stmt {
         const start = this.advance().start;
-        const name = this.identifier();
+        const name = this.isQualifiedNameAhead() ? this.qualifiedName() : this.identifier();
         this.expectOp('(');
         const params: Param[] = [];
         if (!this.isOp(')')) {
@@ -387,6 +407,19 @@ class Parser {
             init = this.expr();
         }
         return { kind: 'var', name, type, init, start, end: this.previousEnd };
+    }
+
+    private constDecl(): Stmt {
+        const start = this.advance().start;
+        const name = this.identifier();
+        let type: TypeName | undefined;
+        if (this.isOp(':')) {
+            this.advance();
+            type = this.typeName();
+        }
+        this.expectOp('=');
+        const init = this.expr();
+        return { kind: 'const', name, type, init, start, end: this.previousEnd };
     }
 
     private ifStmt(): Stmt {
@@ -736,6 +769,12 @@ class Parser {
             this.expectOp('=>');
             const body = this.expr();
             return { kind: 'lambda', params, body, parens: 0, start: t.start, end: outer(body).end };
+        }
+
+        if (this.isQualifiedNameAhead()) {
+            const callee = this.qualifiedName();
+            if (!this.isOp('(') || this.token.newline) this.fail();
+            return this.callArgs(callee);
         }
 
         switch (t.kind) {

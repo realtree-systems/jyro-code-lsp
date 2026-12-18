@@ -12,7 +12,7 @@ import {
     InitializeParams,
     DidChangeConfigurationNotification,
     CompletionItem,
-    TextDocumentPositionParams,
+    CompletionParams,
     TextDocumentSyncKind,
     InitializeResult,
     HoverParams,
@@ -79,7 +79,7 @@ connection.onInitialize((params: InitializeParams) => {
             textDocumentSync: TextDocumentSyncKind.Incremental,
             completionProvider: {
                 resolveProvider: true,
-                triggerCharacters: ['.', '(']
+                triggerCharacters: ['.', '(', ':']
             },
             hoverProvider: true,
             signatureHelpProvider: {
@@ -176,9 +176,17 @@ async function validateTextDocument(textDocument: TextDocument): Promise<void> {
 }
 
 // This handler provides completion items
-connection.onCompletion((params: TextDocumentPositionParams): CompletionItem[] => {
+connection.onCompletion((params: CompletionParams): CompletionItem[] => {
     const document = documents.get(params.textDocument.uri);
-    return document ? service.complete(document.getText(), params.position) : [];
+    if (!document) return [];
+    // Only auto-trigger on ":" once the second ":" of "namespace::" is typed
+    if (params.context?.triggerCharacter === ':') {
+        const offset = document.offsetAt(params.position);
+        if (document.getText().substring(offset - 2, offset) !== '::') {
+            return [];
+        }
+    }
+    return service.complete(document.getText(), params.position);
 });
 
 // This handler resolves additional information for completion items

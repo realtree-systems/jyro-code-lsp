@@ -8,7 +8,7 @@
 
 /** The reserved keywords: none of them can name a variable or a function */
 export const RESERVED_KEYWORDS: ReadonlySet<string> = new Set([
-    'var', 'if', 'then', 'elseif', 'else', 'end', 'switch', 'do', 'case', 'default',
+    'var', 'const', 'if', 'then', 'elseif', 'else', 'end', 'switch', 'do', 'case', 'default',
     'while', 'for', 'foreach', 'in', 'return', 'fail', 'break', 'continue',
     'and', 'or', 'not', 'is', 'true', 'false', 'null',
     'number', 'string', 'boolean', 'object', 'array',
@@ -64,9 +64,9 @@ function isWhiteSpace(ch: string): boolean {
     return WHITE_SPACE.has(c) || (c >= 0x2000 && c <= 0x200A);
 }
 
-// Longest first, so that "==" is read before "="
+// Longest first, so that "==" is read before "=" and "::" before ":"
 const OPERATORS = [
-    '??', '=>', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '&=', '++', '--',
+    '::', '??', '=>', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '&=', '++', '--',
     '+', '-', '*', '/', '%', '&', '<', '>', '=', '?', ':', '.', ',', '(', ')', '[', ']', '{', '}'
 ];
 
@@ -144,6 +144,13 @@ export function lex(text: string, options: LexOptions = {}): LexResult {
         }
 
         if (ch >= '0' && ch <= '9') {
+            // An ASCII-alphanumeric namespace prefix before "::" (e.g. "123::MakeArr")
+            const nsMatch = /^[A-Za-z0-9]+(?=::)/.exec(text.slice(start));
+            if (nsMatch) {
+                i = start + nsMatch[0].length;
+                push({ kind: 'word', text: nsMatch[0], start, end: i, newline });
+                continue;
+            }
             i = readNumberToken(text, start);
             const numberText = text.substring(start, i);
             if (!isNumberLiteral(numberText)) {

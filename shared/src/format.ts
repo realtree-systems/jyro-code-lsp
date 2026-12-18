@@ -83,6 +83,7 @@ function countLineEnds(text: string, from: number, to: number): number {
 function isKeywordAt(t: Token, before: Token | undefined, after: Token | undefined): boolean {
     if (t.kind !== 'word' || !RESERVED_KEYWORDS.has(t.text)) return false;
     if (before?.kind === 'op' && before.text === '.') return false;
+    if (after?.kind === 'op' && after.text === '::') return false;
     if (after?.kind === 'op' && after.text === ':' && !VALUE_KEYWORDS.has(t.text)) return false;
     return true;
 }
@@ -187,7 +188,7 @@ function spacing(a: Token, b: Token, original: string, ternaryColons: Set<number
     const bOp = b.kind === 'op' ? b.text : '';
 
     // Punctuation
-    if (bOp === ',' || bOp === ')' || bOp === ']' || bOp === '.' || aOp === '.') return '';
+    if (bOp === ',' || bOp === ')' || bOp === ']' || bOp === '.' || aOp === '.' || bOp === '::' || aOp === '::') return '';
     if (aOp === '(' || aOp === '[') return '';
     if (aOp === ',') return ' ';
     // Inside an object's braces, a space or none, as the author wrote it

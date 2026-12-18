@@ -16,7 +16,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="$(JyroDir)\src\Jyro.Core\Jyro.Core.fsproj" />
     <ProjectReference Include="$(JyroDir)\src\Jyro.Stdlib\Jyro.Stdlib.fsproj" />
+    <ProjectReference Include="$(JyroDir)\src\Jyro.Api\Jyro.Api.fsproj" />
   </ItemGroup>
 
 </Project>

@@ -13,6 +13,20 @@
     ],
     "description": "Declare a variable with type annotation"
   },
+  "Constant Declaration": {
+    "prefix": "const",
+    "body": [
+      "const ${1:name} = ${2:value}"
+    ],
+    "description": "Declare a constant"
+  },
+  "Constant Declaration with Type": {
+    "prefix": "constt",
+    "body": [
+      "const ${1:name}: ${2|number,string,boolean,object,array,any|} = ${3:value}"
+    ],
+    "description": "Declare a constant with type annotation"
+  },
   "If-Then-End": {
     "prefix": "if",
     "body": [

@@ -6,7 +6,7 @@
  * in the Language Server Protocol; jyro.dev registers it with Monaco.
  */
 
-import { DocumentAnalyzer, type DeclarationInfo, type ParamInfo } from './documentAnalyzer';
+import { DocumentAnalyzer, type DeclarationInfo, type ParamInfo, type UserFunctionInfo, type VariantConstructorInfo } from './documentAnalyzer';
 import { formatJyroDocument } from './format';
 import { KEYWORDS, KEYWORD_DOCS, TYPE_KEYWORDS } from './keywords';
 import { lex, type Token } from './lexer';
@@ -25,6 +25,7 @@ import {
     type SignatureHelp,
     type TextEdit
 } from './types';
+import { resolveCallable } from './validator';
 
 export interface ValidationOptions {
     /** Show informational messages when non-standard host functions are referenced */
@@ -92,6 +93,12 @@ export class JyroLanguageService {
         const wordStart = startOfWord(text, offset);
         if (text[wordStart - 1] === '.') {
             return this.propertyCompletions(analyzer, text, wordStart - 1);
+        }
+
+        // After `namespace::`: functions declared or registered in that namespace
+        const namespacePrefix = namespaceBefore(text, wordStart);
+        if (namespacePrefix !== undefined) {
+            return this.namespaceCompletions(analyzer, namespacePrefix);
         }
 
         const completions: CompletionItem[] = [];
@@ -179,7 +186,7 @@ export class JyroLanguageService {
             } else {
                 completions.push({
                     label: d.name,
-                    kind: CompletionItemKind.Variable,
+                    kind: d.kind === 'constant' ? CompletionItemKind.Constant : CompletionItemKind.Variable,
                     detail: declarationDetail(d),
                     data: { type: 'variable', name: d.name }
                 });
@@ -212,6 +219,69 @@ export class JyroLanguageService {
         }
 
         return completions;
+    }
+
+    /** Functions declared or registered under `namespace::` */
+    private namespaceCompletions(analyzer: DocumentAnalyzer, ns: string): CompletionItem[] {
+        const prefix = `${ns}::`;
+        const completions: CompletionItem[] = [];
+        const seen = new Set<string>();
+
+        for (const func of this.functions) {
+            if (!func.name.startsWith(prefix)) continue;
+            const shortName = func.name.substring(prefix.length);
+            seen.add(shortName);
+            completions.push({
+                label: shortName,
+                kind: CompletionItemKind.Function,
+                detail: signatureLabel(func),
+                documentation: firstSentence(func.description),
+                insertText: `${shortName}($1)`,
+                insertTextFormat: InsertTextFormat.Snippet,
+                data: { type: 'function', name: func.name }
+            });
+        }
+
+        for (const userFunc of analyzer.getUserFunctions().values()) {
+            if (!userFunc.name.startsWith(prefix)) continue;
+            const shortName = userFunc.name.substring(prefix.length);
+            if (seen.has(shortName)) continue;
+            completions.push({
+                label: shortName,
+                kind: CompletionItemKind.Function,
+                detail: `func ${userFunc.name}(${userFunc.params.map(formatParam).join(', ')})`,
+                documentation: 'User-defined function',
+                insertText: `${shortName}($1)`,
+                insertTextFormat: InsertTextFormat.Snippet,
+                data: { type: 'user-function', name: userFunc.name }
+            });
+        }
+
+        return completions;
+    }
+
+    /** Resolve a function name (exact match first, then unique namespaced short name) */
+    private resolveFunction(analyzer: DocumentAnalyzer, name: string):
+        | { kind: 'user'; func: UserFunctionInfo }
+        | { kind: 'variant'; variant: VariantConstructorInfo }
+        | { kind: 'registered'; func: FunctionSignature }
+        | null {
+        type Entry =
+            | { name: string; kind: 'user'; func: UserFunctionInfo }
+            | { name: string; kind: 'variant'; variant: VariantConstructorInfo }
+            | { name: string; kind: 'registered'; func: FunctionSignature };
+
+        const table = new Map<string, Entry>();
+        for (const func of this.functions) table.set(func.name, { name: func.name, kind: 'registered', func });
+        for (const func of analyzer.getUserFunctions().values()) {
+            if (!table.has(func.name)) table.set(func.name, { name: func.name, kind: 'user', func });
+        }
+        for (const variant of analyzer.getVariantConstructors().values()) {
+            if (!table.has(variant.variantName)) table.set(variant.variantName, { name: variant.variantName, kind: 'variant', variant });
+        }
+
+        const resolved = resolveCallable(name, table);
+        return resolved.kind === 'resolved' ? resolved.value : null;
     }
 
     /** The next names after a dotted path, from the properties the script uses */
@@ -250,7 +320,7 @@ export class JyroLanguageService {
         const offset = index.offsetAt(position);
         if (insideCommentOrString(lex(text).allTokens, offset, true)) return null;
 
-        const wordRange = getWordRangeAtPosition(index, position);
+        const wordRange = getSymbolRangeAtPosition(index, position);
         if (!wordRange) {
             return null;
         }
@@ -288,9 +358,17 @@ export class JyroLanguageService {
             return markdown(`\`\`\`jyro\n${declarationDetail(declaration)}\n\`\`\``);
         }
 
-        const funcSig = this.getFunction(word);
-        if (funcSig) {
-            return markdown(functionMarkdown(funcSig));
+        const resolved = this.resolveFunction(analyzer, word);
+        if (resolved) {
+            if (resolved.kind === 'user') {
+                const paramList = resolved.func.params.map(formatParam).join(', ');
+                return markdown(`**${resolved.func.name}**(${paramList})\n\nUser-defined function`);
+            }
+            if (resolved.kind === 'variant') {
+                const fieldList = resolved.variant.fields.map(formatParam).join(', ');
+                return markdown(`**${resolved.variant.variantName}**(${fieldList})\n\nVariant constructor of union \`${resolved.variant.unionName}\``);
+            }
+            return markdown(functionMarkdown(resolved.func));
         }
 
         const keyword = KEYWORD_DOCS.find(k => k.word === word);
@@ -307,18 +385,25 @@ export class JyroLanguageService {
         if (!call) return null;
 
         const analyzer = this.analyzer(text);
-        const params = this.callParameters(analyzer, call.name);
-        if (!params) return null;
+        const resolved = this.resolveFunction(analyzer, call.name);
+        if (!resolved) return null;
+        const params = this.paramsOfResolved(resolved);
 
+        let displayName = call.name;
         let documentation: string | undefined;
-        const userFunc = analyzer.getUserFunctions().get(call.name);
-        const variant = analyzer.getVariantConstructors().get(call.name);
-        if (userFunc) documentation = 'User-defined function';
-        else if (variant) documentation = `Variant constructor of union ${variant.unionName}`;
-        else documentation = this.getFunction(call.name)?.description;
+        if (resolved.kind === 'user') {
+            displayName = resolved.func.name;
+            documentation = 'User-defined function';
+        } else if (resolved.kind === 'variant') {
+            displayName = resolved.variant.variantName;
+            documentation = `Variant constructor of union ${resolved.variant.unionName}`;
+        } else {
+            displayName = resolved.func.name;
+            documentation = resolved.func.description;
+        }
 
         // Each parameter's label is its place in the signature's
-        let label = `${call.name}(`;
+        let label = `${displayName}(`;
         const parameters: ParameterInformation[] = params.map((p, i) => {
             if (i > 0) label += ', ';
             const start = label.length;
@@ -345,31 +430,34 @@ export class JyroLanguageService {
 
     /** The parameters of the function a call names: the script's own, a variant's, or the library's */
     private callParameters(analyzer: DocumentAnalyzer, name: string): CallParameter[] | null {
-        const userFunc = analyzer.getUserFunctions().get(name);
-        if (userFunc) {
-            return userFunc.params.map(p => ({ ...p, optional: p.defaultValue !== undefined, documentation: p.type ? `Type: ${p.type}` : 'Any type' }));
+        const resolved = this.resolveFunction(analyzer, name);
+        return resolved ? this.paramsOfResolved(resolved) : null;
+    }
+
+    private paramsOfResolved(resolved:
+        | { kind: 'user'; func: UserFunctionInfo }
+        | { kind: 'variant'; variant: VariantConstructorInfo }
+        | { kind: 'registered'; func: FunctionSignature }
+    ): CallParameter[] {
+        if (resolved.kind === 'user') {
+            return resolved.func.params.map(p => ({ ...p, optional: p.defaultValue !== undefined, documentation: p.type ? `Type: ${p.type}` : 'Any type' }));
         }
-        const variant = analyzer.getVariantConstructors().get(name);
-        if (variant) {
-            return variant.fields.map(f => ({ ...f, documentation: f.type ? `Type: ${f.type}` : 'Any type' }));
+        if (resolved.kind === 'variant') {
+            return resolved.variant.fields.map(f => ({ ...f, documentation: f.type ? `Type: ${f.type}` : 'Any type' }));
         }
-        const func = this.getFunction(name);
-        if (func) {
-            return func.parameters.map(p => ({
-                name: p.name,
-                type: typeText(p.type),
-                optional: p.optional,
-                defaultValue: p.defaultValue,
-                documentation: p.description
-            }));
-        }
-        return null;
+        return resolved.func.parameters.map(p => ({
+            name: p.name,
+            type: typeText(p.type),
+            optional: p.optional,
+            defaultValue: p.defaultValue,
+            documentation: p.description
+        }));
     }
 
     /** Where the symbol at the position is declared, in the same document */
     definition(text: string, position: Position): Range | null {
         const index = new TextIndex(text);
-        const wordRange = getWordRangeAtPosition(index, position);
+        const wordRange = getSymbolRangeAtPosition(index, position);
         if (!wordRange) return null;
         const wordStart = index.offsetAt(wordRange.start);
         const wordEnd = index.offsetAt(wordRange.end);
@@ -390,8 +478,17 @@ export class JyroLanguageService {
         }
 
         const declaration = analyzer.findDeclaration(word, wordStart);
-        if (!declaration) return null;
-        return { start: index.positionAt(declaration.start), end: index.positionAt(declaration.end) };
+        if (declaration) {
+            return { start: index.positionAt(declaration.start), end: index.positionAt(declaration.end) };
+        }
+        if (!word.includes('::')) {
+            const resolved = this.resolveFunction(analyzer, word);
+            if (resolved?.kind === 'user') {
+                const target = analyzer.findDeclaration(resolved.func.name, wordStart);
+                if (target) return { start: index.positionAt(target.start), end: index.positionAt(target.end) };
+            }
+        }
+        return null;
     }
 
     /** A single edit that replaces the whole document with its formatted text */
@@ -467,6 +564,7 @@ function functionMarkdown(f: FunctionSignature): string {
 function declarationDetail(d: DeclarationInfo): string {
     const what: Record<string, string> = {
         variable: 'var',
+        constant: 'const',
         parameter: '(parameter)',
         iterator: '(loop variable)',
         'lambda-param': '(lambda parameter)',
@@ -495,6 +593,16 @@ function startOfWord(text: string, offset: number): number {
     return start;
 }
 
+/** If `wordStart` is preceded immediately by `namespace::`, return `namespace` */
+function namespaceBefore(text: string, wordStart: number): string | undefined {
+    if (wordStart < 3 || text[wordStart - 1] !== ':' || text[wordStart - 2] !== ':') return undefined;
+    let nsStart = wordStart - 2;
+    while (nsStart > 0 && /[A-Za-z0-9]/.test(text[nsStart - 1])) nsStart--;
+    if (nsStart === wordStart - 2) return undefined;
+    if (nsStart > 0 && /[\p{L}\p{Nd}_.]/u.test(text[nsStart - 1])) return undefined;
+    return text.substring(nsStart, wordStart - 2);
+}
+
 /**
  * The call whose parentheses an offset is in: the innermost "(" before the
  * offset that is not closed before it, written straight after a name on the
@@ -515,6 +623,14 @@ function findCall(tokens: Token[], offset: number): CallContext | null {
         if (open.text !== '(') return null;
         const callee = before[openIndex - 1];
         if (!callee || callee.kind !== 'word' || open.newline) continue;
+
+        let calleeName = callee.text;
+        const sep = before[openIndex - 2];
+        const ns = before[openIndex - 3];
+        if (sep?.kind === 'op' && sep.text === '::' && sep.end === callee.start
+            && ns?.kind === 'word' && ns.end === sep.start && /^[A-Za-z0-9]+$/.test(ns.text)) {
+            calleeName = `${ns.text}::${callee.text}`;
+        }
 
         let argumentIndex = 0;
         let depth = 0;
@@ -537,13 +653,13 @@ function findCall(tokens: Token[], offset: number): CallContext | null {
         const empty = before.length === openIndex + 1;
         const firstArg = before[openIndex + 1];
         const named = empty || (firstArg?.kind === 'word' && before[openIndex + 2]?.kind === 'op' && before[openIndex + 2].text === ':');
-        return { name: callee.text, open: open.start, argumentIndex, namedArgs, currentName, named, empty };
+        return { name: calleeName, open: open.start, argumentIndex, namedArgs, currentName, named, empty };
     }
     return null;
 }
 
-// Helper function to get word range at position
-function getWordRangeAtPosition(index: TextIndex, position: Position): Range | null {
+/** Word or qualified function name (`namespace::Name`) range at a position */
+function getSymbolRangeAtPosition(index: TextIndex, position: Position): Range | null {
     const text = index.text;
     const offset = index.offsetAt(position);
 
@@ -556,8 +672,47 @@ function getWordRangeAtPosition(index: TextIndex, position: Position): Range | n
         end++;
     }
 
+    // Cursor directly on "::"
+    if (start === end && text[offset] === ':') {
+        const colonStart = text[offset - 1] === ':' ? offset - 1 : text[offset + 1] === ':' ? offset : -1;
+        if (colonStart >= 1) {
+            const ns = namespaceBefore(text, colonStart + 2);
+            let fnEnd = colonStart + 2;
+            while (fnEnd < text.length && /[\p{L}\p{Nd}_]/u.test(text[fnEnd])) fnEnd++;
+            if (ns !== undefined && fnEnd > colonStart + 2 && /^[\p{L}_]/u.test(text[colonStart + 2])) {
+                return {
+                    start: index.positionAt(colonStart - ns.length),
+                    end: index.positionAt(fnEnd)
+                };
+            }
+        }
+        return null;
+    }
+
     if (start === end) {
         return null;
+    }
+
+    // Cursor on the short name after `namespace::`
+    const nsBefore = namespaceBefore(text, start);
+    if (nsBefore !== undefined && /^[\p{L}_]/u.test(text[start])) {
+        return {
+            start: index.positionAt(start - 2 - nsBefore.length),
+            end: index.positionAt(end)
+        };
+    }
+
+    // Cursor on the namespace before `::Name`
+    const word = text.substring(start, end);
+    if (/^[A-Za-z0-9]+$/.test(word) && text.substring(end, end + 2) === '::') {
+        let fnEnd = end + 2;
+        if (fnEnd < text.length && /^[\p{L}_]/u.test(text[fnEnd])) {
+            while (fnEnd < text.length && /[\p{L}\p{Nd}_]/u.test(text[fnEnd])) fnEnd++;
+            return {
+                start: index.positionAt(start),
+                end: index.positionAt(fnEnd)
+            };
+        }
     }
 
     return {

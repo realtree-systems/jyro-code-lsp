@@ -4,7 +4,7 @@
 
 /** Keywords offered as completions: every reserved word that is not a type name */
 export const KEYWORDS = [
-    'var', 'if', 'then', 'else', 'elseif', 'end', 'switch', 'do', 'case', 'default',
+    'var', 'const', 'if', 'then', 'else', 'elseif', 'end', 'switch', 'do', 'case', 'default',
     'while', 'for', 'foreach', 'in', 'to', 'downto', 'by', 'return', 'fail', 'break', 'continue',
     'true', 'false', 'null', 'and', 'or', 'not', 'is',
     'func', 'union', 'match', 'exit', 'delete'
@@ -19,6 +19,7 @@ export const TYPE_KEYWORDS = ['number', 'string', 'boolean', 'object', 'array', 
 /** What hover says about each keyword, and about Input and Output */
 export const KEYWORD_DOCS: ReadonlyArray<{ word: string; desc: string }> = [
     { word: 'var', desc: 'Declares a variable in the current block: `var name`, `var name = value` or `var name: type = value`. A variable with a type hint other than `any` needs a value, and each value it is given is converted to that type, or refused when it cannot be.' },
+    { word: 'const', desc: 'Declares a constant in the current block: `const name = value` or `const name: type = value`. An initializer is required, and the binding cannot be reassigned; properties and elements of a constant object or array may still be modified.' },
     { word: 'if', desc: 'Runs a block when a condition is truthy: `if condition then ... elseif condition then ... else ... end`.' },
     { word: 'then', desc: 'Ends the condition of an `if` or `elseif`, and the head of a `case` or `default`, and starts its body.' },
     { word: 'else', desc: 'The branch of an `if` that runs when no condition before it was truthy.' },
@@ -40,7 +41,7 @@ export const KEYWORD_DOCS: ReadonlyArray<{ word: string; desc: string }> = [
     { word: 'return', desc: 'Leaves a function, giving its value: `return` or `return value`. Valid only inside a `func`; use `exit` to end the script.' },
     { word: 'fail', desc: 'Stops the script as a failure, with an optional message: `fail` or `fail "message"`.' },
     { word: 'exit', desc: 'Ends the script successfully, from anywhere in it, with an optional value: `exit` or `exit value`.' },
-    { word: 'func', desc: 'Declares a function at the top level of the script: `func Name(a, b: number, c = 1) ... end`. A function can be called before its declaration. Its body sees its parameters and `Input`, but not the script\'s variables or `Output`.' },
+    { word: 'func', desc: 'Declares a function at the top level of the script: `func Name(a, b: number, c = 1) ... end` or `func namespace::Name(...) ... end`. A function can be called before its declaration. Its body sees its parameters and `Input`, but not the script\'s variables or `Output`.' },
     { word: 'union', desc: 'Declares a discriminated union at the top level: `union Shape Circle(radius: number) Square(side: number) end`. Each variant is a constructor function, `Circle(2)`, that makes an object whose `_variant` is the variant\'s name.' },
     { word: 'match', desc: 'Branches on the variant of a union value, binding its fields: `match shape do case Circle(r) then ... case Square(s) then ... end`. The cases must cover every variant. As an expression, each case gives a value: `case Circle(r) then r * r`.' },
     { word: 'delete', desc: 'Removes a property from an object: `delete obj.name` or `delete obj["name"]`. To remove an element of an array, use `RemoveAt`.' },
